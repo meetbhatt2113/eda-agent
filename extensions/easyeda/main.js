@@ -1233,10 +1233,23 @@ async function primeLayerEnum() {
 // that error names neither the enum nor the fact that it takes out every
 // placement command at once.
 function injectedEnum(name) {
+  // Enum values READ BACK from a live board, for runtimes that do not put
+  // the enums on globalThis. Measured on EasyEDA Pro: pads report their
+  // shape as ["ELLIPSE", w, h] or ["RECT", w, h, r] and their hole as
+  // ["ROUND", d], and without these every pad placement failed before
+  // reaching the editor. Only what was seen is listed: a guessed value
+  // would place the wrong shape rather than fail.
+  const MEASURED_ENUMS = {
+    EPCB_PrimitivePadShapeType: { ELLIPSE: 'ELLIPSE', RECTANGLE: 'RECT' },
+    EPCB_PrimitivePadHoleType: { ROUND: 'ROUND' },
+  };
   let found = typeof globalThis !== 'undefined'
     ? globalThis[name] : undefined;
   if ((found === undefined || found === null) && name === 'EPCB_LayerId') {
     found = layerEnumFromEditor;
+  }
+  if ((found === undefined || found === null) && MEASURED_ENUMS[name]) {
+    found = MEASURED_ENUMS[name];
   }
   if (found === undefined || found === null) {
     throw new Error(
@@ -1402,6 +1415,22 @@ function polygonFrom(params, minimum) {
     throw new Error('the editor rejected the polygon outline');
   }
   return polygon;
+}
+
+// Pours, fills and regions take a COMPLEX polygon, not the plain one a
+// polyline takes. Measured: pcb_PrimitivePour.create given a plain
+// polygon failed inside the editor with "complexPolygon.getSource is not
+// a function", and every add_zone call failed. The plain polygon's
+// source is wrapped here, once, for all three.
+function complexPolygonFrom(params, minimum) {
+  const polygon = polygonFrom(params, minimum);
+  const source = typeof polygon.getSource === 'function'
+    ? polygon.getSource() : polygon;
+  const complex = eda.pcb_MathPolygon.createComplexPolygon(source);
+  if (!complex) {
+    throw new Error('the editor rejected the polygon outline');
+  }
+  return complex;
 }
 
 handlers['pcb.add_polyline'] = async (params) => {
@@ -1603,7 +1632,7 @@ handlers['pcb.add_fill'] = async (params) => {
   const layer = enumValue(injectedEnum('EPCB_LayerId'), params.layer, 'layer');
   const fill = await eda.pcb_PrimitiveFill.create(
     layer,
-    polygonFrom(params, 3),
+    complexPolygonFrom(params, 3),
     netOf(params),
     undefined,
     typeof params.width === 'number' ? params.width : undefined,
@@ -1631,7 +1660,7 @@ handlers['pcb.add_region'] = async (params) => {
   });
   const region = await eda.pcb_PrimitiveRegion.create(
     layer,
-    polygonFrom(params, 3),
+    complexPolygonFrom(params, 3),
     ruleTypes,
     typeof params.name === 'string' && params.name ? params.name : undefined,
     typeof params.width === 'number' ? params.width : undefined,
@@ -1645,7 +1674,7 @@ handlers['pcb.add_zone'] = async (params) => {
   const pour = await eda.pcb_PrimitivePour.create(
     netOf(params),
     layer,
-    polygonFrom(params, 3),
+    complexPolygonFrom(params, 3),
     undefined,
     params.preserve_islands === true,
     typeof params.name === 'string' && params.name ? params.name : undefined,
